@@ -117,7 +117,7 @@ input.name{letter-spacing:normal;text-transform:none;width:220px}
           <li><code>fire</code> … 装填済みの砲弾をまとめてクラスター発射（問題の途中でもOK）。<kbd>Shift</kbd>+<kbd>F</kbd> でも発射できます</li>
           <li><code>bomb</code> … 榴弾を1発発射　／　<code>barrier</code>（または <kbd>Shift</kbd>+<kbd>B</kbd>）… 装填済みの弾でバリア展開（1発につき3秒。ボスチャレンジでは15秒）</li>
           <li><code>turn</code> … 戦車の向きを反転（ボスチャレンジの Final War でのみ使用可）</li>
-          <li><b>ボスチャレンジ</b> … 1〜8人で協力して3体のボスに順番に挑戦（倒すと次へ進める）。ドラゴンは触手がまっすぐな弾を防ぐので山なりに撃とう。当てた数でランキング</li>
+          <li><b>ボスチャレンジ</b> … 1〜12人で協力して3体のボスに順番に挑戦（倒すと次へ進める）。ドラゴンは触手がまっすぐな弾を防ぐので山なりに撃とう。当てた数でランキング</li>
           <li>入力は <b>半角英数モード（IMEオフ）</b> で。すべて <kbd>Enter</kbd> で確定</li>
         </ul>
       </details>
@@ -140,7 +140,7 @@ input.name{letter-spacing:normal;text-transform:none;width:220px}
     <!-- ボスチャレンジ ロビー -->
     <div class="overlay" id="ovBoss">
       <h2 style="font-size:clamp(24px,min(4vw,7vh),42px)">🐉 ボスチャレンジ</h2>
-      <p class="sub">1〜8人で協力して3体のボス（🦋 ジャイアントモス → 🐕 ケルベロス → 🐉 ドラゴン）に順番に挑もう！ バトルの途中からでも参加できます</p>
+      <p class="sub">1〜12人で協力して3体のボス（🦋 ジャイアントモス → 🐕 ケルベロス → 🐉 ドラゴン）に順番に挑もう！ バトルの途中からでも参加できます</p>
       <div class="row"><span class="label">なまえ</span><input class="code name" id="bossName" maxlength="10" placeholder="なまえ" autocomplete="off" spellcheck="false"></div>
       <div class="row">
         <span class="label">問題レベル（英検）</span>
@@ -242,7 +242,7 @@ const DIFFS = {
 };
 const HELL_REPEAT = 3, BABY_CHARS = 3;
 // ボスチャレンジ
-const BOSS_PREFIX = 'canon-typing-boss-v5-', BOSS_MAX = 8;
+const BOSS_PREFIX = 'canon-typing-boss-v5-', BOSS_MAX = 12;
 const BOSS_SC = 1 / 3, BOSS_V = 650;                    // 戦車は通常の1/3サイズ。距離が近いので初速を下げる
 const FIRE_DMG = 5, FIRE_R = 22;
 const BOSS_HP_MULT = 2;                                 // ボス戦の戦車は耐久力2倍（炎40発で壊れる。hell は20発）
@@ -257,7 +257,9 @@ const RAGE_MOVES = [
   { single: 20, triple: 20, fan: 20, laser: 20, aimed: 20 },
   { triple: 15, fan: 20, laser: 20, aimed: 20, sweep: 25 },
 ];
-const PALETTE = ['#3b82f6', '#ef4444', '#22c55e', '#f59e0b', '#a855f7', '#ec4899', '#06b6d4', '#f97316'];
+// 戦車の色（12人分。見分けやすい色を選んでいる）
+const PALETTE = ['#3b82f6', '#ef4444', '#22c55e', '#f59e0b', '#a855f7', '#ec4899', '#06b6d4', '#f97316',
+                 '#84cc16', '#6366f1', '#f8fafc', '#a16207'];
 const DR_BODY = { y: -80, rx: 115, ry: 70 };
 const DR_HEADS = [[-150, -225], [-62, -278], [62, -278], [150, -225]];
 const DR_NECKS = [[-70, -115], [-28, -135], [28, -135], [70, -115]];
@@ -3162,7 +3164,7 @@ function onNet(d){
 }
 
 // ====================================================================
-//  ボスチャレンジ（1〜8人で協力して3体のボスに順番に挑む：巨大蛾 → ケルベロス → ドラゴン）
+//  ボスチャレンジ（1〜12人で協力して3体のボスに順番に挑む：巨大蛾 → ケルベロス → ドラゴン）
 //  ホスト（ひとりの場合は自分）が全ての判定を行い、参加者はコマンド送信と描画のみ
 // ====================================================================
 function shade(hex, k){   // k<0 で暗く、k>0 で明るく
