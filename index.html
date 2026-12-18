@@ -288,6 +288,10 @@ const MOTH_Y = -250, BOSS_GROUND = 560, BOSS_GROUND_MIN = 440;
 const LAP2_SCALE = .8, LAP2_FREQ = 2, LAP2_FILTER = 'sepia(.55) saturate(2.6) hue-rotate(-30deg) brightness(.95)';
 // Final War（2周目クリア後）：3体同時。中央に巨大蛾、左端にドラゴン、右端にケルベロス。大きさ50%・青みがかった色・強さは2周目と同じ
 const FINAL_SCALE = .5, FINAL_EDGE = 200, FINAL_FILTER = 'sepia(.5) saturate(2.2) hue-rotate(170deg) brightness(.95)';
+// ギガレーザー：そのボス戦で戦車が「人数×15%」回（切り上げ・最低1回）撃破されたら1回だけ発動。
+// 1分以内に全員で「人数×15回」タイピングに成功すると、全ボスに最大耐久力の35%のダメージ
+const GIGA_DEATH_RATE = .15, GIGA_PER_PLAYER = 15, GIGA_TIME = 60, GIGA_DMG_RATE = .35;
+const GIGA_X = 360, GIGA_Y = 300;   // レーザーキャノンが浮かぶ位置（上部の表示と重ならない左上）
 const BOSS_LIFT = 60;    // 地上のボスは、戦車側でいちばん高い地面より60px高い丘の上に立つ
 const CB_BODY = { y: -70, rx: 100, ry: 52 };
 const CB_HEADS = [[-115, -175], [0, -205], [115, -175]];
@@ -2337,6 +2341,7 @@ function names(){
 
 // ---------- アクション（権威側で実行） ----------
 function gainCorrect(side){   // 正解：砲弾装填＋連続正解カウント
+  if (gigaCharging()) { gigaCharge(); return { giga: true }; }   // ギガレーザー中はチャージに使う
   const t = game.tanks[side]; let loaded = false, bomb = false;
   if (t.diff === 'baby') { if (!t.dead) fireShots(side, 1); }   // baby：正解した瞬間に1発発射
   else if (t.ammo < MAX_AMMO) { t.ammo++; loaded = true; }
@@ -2366,6 +2371,7 @@ function fireFx(side, bomb){
 function doCommand(side, c){
   const t = game.tanks[side];
   if (t.dead || game.phase !== 'play') return 'ng';
+  if (gigaActive() && (c === 'fire' || c === 'bomb')) return 'giga';   // ギガレーザー中は個別の攻撃を中断
   switch (c) {
     case 'up':   t.angle = Math.min(ANG_MAX, t.angle + ANG_STEP); return 'ok';
     case 'turn':   // 戦車の向きを反転（Final War のみ。背後のボスを攻撃するため）
@@ -2610,6 +2616,12 @@ function submit(){
     }
     typing.times.push((performance.now() - typing.start) / 1000);
     if (typing.times.length > 6) typing.times.shift();
+    if (gigaCharging()) {   // ギガレーザーのチャージ
+      if (isGuest()) { netSend({ t: 'load' }); game.giga.count++; } else gainCorrect(game.mySide);
+      tone(880 + Math.min(600, game.giga.count * 6), .1, 'square', .1);
+      setMsg(`⚡ チャージ！ ${Math.min(game.giga.count, game.giga.need)} / ${game.giga.need}`, 'good');
+      nextWord(); renderPanel(); return;
+    }
     let r;
     if (isGuest()) {
       netSend({ t: 'load' });
@@ -2634,6 +2646,7 @@ function submit(){
     else if (c === 'bomb' && me.bombs <= 0) err = `榴弾がありません（${STREAK_FOR_BOMB}連続正解で獲得）`;
     else if (c === 'fly' && me.flyT > 0) err = 'すでに飛行中です';
     else if (c === 'turn' && !game.final) err = 'turn は Final War でのみ使えます';
+    else if (gigaActive() && (c === 'fire' || c === 'bomb')) err = 'ギガレーザー中は攻撃できません。単語を打ってエネルギーをチャージ！';
     else if (me.dead) err = '';
     if (err !== null) { sfx.wrong(); if (err) setMsg(err, 'bad'); }
     else {
@@ -2789,7 +2802,7 @@ function draw(){
     }
   }
 
-  if (game.mode === 'boss') { drawFires(now); drawLasers(now); }
+  if (game.mode === 'boss') { drawFires(now); drawLasers(now); drawGiga(now); }
 
   // パーティクル
   for (const p of game.parts) {
@@ -2810,7 +2823,7 @@ function draw(){
   ctx.globalAlpha = 1;
   ctx.restore();
 
-  if (game.mode === 'boss') drawBossHUD(now);
+  if (game.mode === 'boss') { drawBossHUD(now); drawGigaHUD(now); }
   else if (game.mode !== 'demo') drawHUD(now);
 }
 function drawPreview(t){
@@ -3261,7 +3274,8 @@ function startBoss({ role, seed, roster, you, idx = 0, totals = null, lap = 0 })
            tanks: [], walls: [], shells: [], fires: [], fireQueue: [], lasers: [], parts: [], floats: [], tents: [],
            phase: 'ready', readyT: 2.6, goT: 0, shake: 0, nextId: 1, sendT: 0, mySide: you, rank: null,
            bossIdx: fin ? BOSSES.length - 1 : idx, lap, final: fin, totals: totals || roster.map(() => 0),
-           bosses, boss: bosses[0] };
+           bosses, boss: bosses[0],
+           giga: { state: 'idle', t: 0, anim: 0, deaths: 0, used: false, count: 0, need: 0, left: GIGA_TIME, done: false, dms: null } };
   bosses.forEach((d, bi) => {   // 触手の防御壁はドラゴンだけ（ボスと一緒に縮む）
     if (d.type !== 'dragon') return;
     for (const sd of [-1, 1]) TENT_X.forEach((ox, j) => {
@@ -3317,6 +3331,66 @@ function hitAnyBoss(x, y){
 }
 // 地上の向き：両端のボスは内側（戦車のいる方）を向いた頭を使う
 const inwardDir = d => d.fin ? (d.x < W * .3 ? 1 : d.x > W * .7 ? -1 : 0) : 0;
+
+// ---------- ギガレーザー ----------
+// state: idle → appear(出現) → charge(チャージ1分) → fire(発射) / fail(時間切れ) → leave(退場) → idle
+const gigaActive = () => game && game.mode === 'boss' && game.giga && game.giga.state !== 'idle';
+const gigaCharging = () => gigaActive() && (game.giga.state === 'charge' || game.giga.state === 'appear');
+function gigaOnDeath(){   // 権威側：戦車が撃破されたら数える
+  const g = game.giga;
+  g.deaths++;
+  if (!g.used && g.state === 'idle' && game.phase === 'play' && g.deaths >= Math.max(1, Math.ceil(game.tanks.length * GIGA_DEATH_RATE))) {
+    g.used = true;
+    game.shells = []; game.fires = []; game.fireQueue = []; game.lasers = [];   // 飛んでいる弾はすべて消す
+    bossEvent({ t: 'bex', k: 'giga', s: 'start', need: game.tanks.length * GIGA_PER_PLAYER });
+  }
+}
+function gigaCharge(){   // 権威側：タイピング成功1回ぶんのエネルギー
+  const g = game.giga;
+  if (!gigaCharging()) return;
+  g.count++;
+  if (g.count >= g.need && g.state === 'charge') gigaFire();
+}
+function gigaFire(){   // チャージ完了：生きている全ボスに最大耐久力の35%のダメージ
+  const dms = game.bosses.map(b => b.dead ? 0 : Math.round(b.max * GIGA_DMG_RATE));
+  game.bosses.forEach((b, i) => { b.hp = Math.max(0, b.hp - dms[i]); });
+  bossEvent({ t: 'bex', k: 'giga', s: 'fire', dms, hps: game.bosses.map(b => b.hp) });
+}
+function gigaAfterFire(){   // 権威側：ビームの後でボスの撃破・怒りを判定
+  game.bosses.forEach((b, i) => {
+    if (b.dead) return;
+    useBoss(i);
+    if (b.hp <= 0) { bossDown(); return; }
+    const r = b.hp / b.max, st = r <= 1 / 3 ? 2 : r <= 2 / 3 ? 1 : 0;
+    if (st > b.stage) { b.stage = st; bossEvent({ t: 'bex', k: 'rage', s: st, x: b.x, y: Math.max(180, b.gy + bossDef().topY * (b.sc || 1)) }); }
+  });
+}
+function gigaUpdate(dt){
+  const g = game.giga; if (g.state === 'idle') return;
+  g.t += dt; g.anim += dt;
+  const auth = isAuth();
+  if (g.state === 'appear' && g.t >= 1.2) { g.state = 'charge'; g.t = 0; }
+  else if (g.state === 'charge') {
+    g.left = Math.max(0, GIGA_TIME - g.t);
+    if (auth && g.count >= g.need) gigaFire();
+    else if (auth && g.left <= 0) bossEvent({ t: 'bex', k: 'giga', s: 'fail' });
+  }
+  else if (g.state === 'fire') {
+    if (!g.done && g.t >= 2.2) { g.done = true; if (auth && game.phase === 'play') gigaAfterFire(); }
+    if (g.t >= 2.6) { g.state = 'leave'; g.t = 0; }
+  }
+  else if (g.state === 'fail' && g.t >= 2.2) { g.state = 'leave'; g.t = 0; }
+  else if (g.state === 'leave' && g.t >= 1.2) {
+    g.state = 'idle';
+    if (game.phase === 'play') setMsg('ギガレーザー終了！ 通常の攻撃に戻ります', 'info');
+  }
+}
+function gigaTargets(){   // 狙うボス：生きているボス（発射中はダメージを受けたボス）
+  const g = game.giga;
+  return game.bosses.map((b, i) => ({ b, i }))
+    .filter(({ b, i }) => g.state === 'fire' && g.dms ? g.dms[i] > 0 : !b.dead)
+    .map(({ b, i }) => ({ i, x: b.x, y: b.gy + (b.type === 'moth' ? MOTH_Y : -110 * (b.sc || 1)) }));
+}
 
 // ---------- 当たり判定 ----------
 function segHit(x, y, ax, ay, bx, by, r){
@@ -3395,13 +3469,15 @@ function bossUpdate(dt){
   }
   game.lasers = game.lasers.filter(L => L.life > 0);
   updateFireworks(dt);
+  gigaUpdate(dt);
   if (!isAuth()) return;
   game.bosses.forEach(d => {   // 撃たれなくても自分から攻撃してくる
     game.boss = d;
-    if (game.phase !== 'play' || d.dead) return;
+    if (game.phase !== 'play' || d.dead || gigaActive()) return;   // ギガレーザー中はボスも攻撃しない
     d.atkT -= dt;
     if (d.atkT <= 0) { bossMove(pickMove()); d.atkT = rnd(4, 7) * RAGE_MULT[d.stage] / (bossDef().freq * (d.lap ? LAP2_FREQ : 1)); }
   });
+  if (gigaActive()) game.fireQueue = [];
   for (const q of game.fireQueue) {
     q.delay -= dt;
     if (q.delay <= 0) { const d = useBoss(q.bi || 0); if (!d.dead) launchBall(q.tx, q.kind, q.src); }
@@ -3600,7 +3676,7 @@ function segDist(px, py, L){
 function damageTank(i){   // ボスの攻撃は全て共通ダメージ。やられたら3秒後にグレーで復活
   const t = game.tanks[i];
   t.hp = Math.max(0, t.hp - FIRE_DMG);
-  if (t.hp <= 0) { t.dead = true; t.ghost = true; t.respawnT = 3; t.flyT = 0; return true; }
+  if (t.hp <= 0) { t.dead = true; t.ghost = true; t.respawnT = 3; t.flyT = 0; gigaOnDeath(); return true; }
   return false;
 }
 function laserDamage(L){
@@ -3797,6 +3873,34 @@ function applyBossFx(ev){
       addFloat(`💥 ${def.short} 撃破！`, d.x, Math.max(170, d.gy + def.topY * k), '#fde047');
       const left = game.bosses.filter(b => !b.dead).length;
       if (left) setMsg(`${def.short}を倒した！ 残り${left}体。倒したボスの上は通れるようになった`, 'info');
+      break;
+    }
+    case 'giga': {
+      const g = game.giga;
+      if (ev.s === 'start') {
+        Object.assign(g, { state: 'appear', t: 0, anim: 0, count: 0, need: ev.need, left: GIGA_TIME, done: false, dms: null, used: true });
+        game.shells = []; game.fires = []; game.fireQueue = []; game.lasers = [];
+        for (let i = 0; i < 4; i++) { tone(660, .22, 'square', .1, i * .45); tone(880, .22, 'square', .1, i * .45 + .22); }   // 警報
+        game.shake = 10;
+        setMsg(`⚡ ギガレーザー出現！ 1分以内に全員で ${ev.need} 回タイピングに成功してチャージ！（その間は攻撃できません）`, 'info');
+      } else if (ev.s === 'fire') {
+        Object.assign(g, { state: 'fire', t: 0, dms: ev.dms, count: Math.max(g.count, g.need) });
+        ev.hps.forEach((hp, i) => { if (game.bosses[i]) game.bosses[i].hp = hp; });
+        noise(1.6, .9, 3500); tone(120, 1.8, 'sawtooth', .25, 0, 40); tone(1400, 1.2, 'square', .08, 0, 200);
+        game.shake = 26;
+        setMsg('⚡⚡ ギガレーザー発射！！ 全ボスに大ダメージ！', 'good');
+        setTimeout(() => {   // ビームが届いたところでダメージ表示
+          if (!game || game.giga !== g) return;
+          gigaTargets().forEach(p => {
+            explosionParts(p.x, p.y, 2); addFloat(`-${g.dms[p.i]}`, p.x, p.y - 40, '#67e8f9');
+          });
+          sfx.boom(2);
+        }, 500);
+      } else if (ev.s === 'fail') {
+        Object.assign(g, { state: 'fail', t: 0 });
+        tone(600, 1.4, 'sawtooth', .12, 0, 60);
+        setMsg('時間切れ… エネルギーが足りずレーザーはボスに届かなかった', 'bad');
+      }
       break;
     }
     case 'revive': {
@@ -4113,6 +4217,74 @@ function drawTentacles(now){
     }
     ctx.restore();
   }
+}
+function drawGiga(now){
+  const g = game.giga; if (!g || g.state === 'idle') return;
+  // 出現・退場は上から降りてくる／上へ去る
+  const yOff = g.state === 'appear' ? -320 * Math.pow(1 - Math.min(1, g.t / 1.2), 2) : g.state === 'leave' ? -320 * Math.pow(Math.min(1, g.t / 1.2), 2) : 0;
+  const cx = GIGA_X, cy = GIGA_Y + yOff, k = g.need ? Math.min(1, g.count / g.need) : 0;
+  const tg = gigaTargets(), aim = tg.length ? tg[0] : { x: W / 2, y: 500 };
+  const ang = Math.atan2(aim.y - cy, aim.x - cx);
+  ctx.save();
+  // ビーム（成功：各ボスへ／失敗：届かず上へそれる）
+  if (g.state === 'fire' && g.t < 2.2) {
+    const w = 46 * Math.min(1, g.t / .3) * (g.t > 1.8 ? (2.2 - g.t) / .4 : 1) + Math.sin(now * 70) * 4;
+    for (const p of tg) {
+      for (const [col, lw] of [['rgba(56,189,248,.25)', w * 2.4], ['rgba(125,211,252,.7)', w * 1.3], ['rgba(255,255,255,.95)', w * .55]]) {
+        ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(cx + Math.cos(ang) * 95, cy + Math.sin(ang) * 95); ctx.lineTo(p.x, p.y); ctx.stroke();
+      }
+      if (Math.random() < .6) game.parts.push({ x: p.x + rnd(-30, 30), y: p.y + rnd(-30, 30), vx: rnd(-260, 260), vy: rnd(-300, 60), life: rnd(.3, .7), max: .7, size: rnd(3, 7), color: ['#ffffff', '#a5f3fc', '#38bdf8'][Math.floor(Math.random() * 3)], g: 200 });
+    }
+  }
+  if (g.state === 'fail' && g.t < 1.4) {   // 弱いビームが途中で消える
+    const len = 260 * Math.min(1, g.t / .4), a = ang - .5;
+    ctx.strokeStyle = `rgba(148,163,184,${1 - g.t / 1.4})`; ctx.lineWidth = 10; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * 95, cy + Math.sin(a) * 95); ctx.lineTo(cx + Math.cos(a) * (95 + len), cy + Math.sin(a) * (95 + len)); ctx.stroke();
+  }
+  // 本体
+  ctx.translate(cx, cy);
+  ctx.fillStyle = 'rgba(14,165,233,.15)'; ctx.beginPath(); ctx.arc(0, 0, 120 + Math.sin(now * 4) * 6, 0, Math.PI * 2); ctx.fill();
+  ctx.save(); ctx.rotate(ang);
+  const body = ctx.createLinearGradient(0, -34, 0, 34); body.addColorStop(0, '#94a3b8'); body.addColorStop(.5, '#e2e8f0'); body.addColorStop(1, '#475569');
+  ctx.fillStyle = body; rr(10, -30, 92, 60, 10); ctx.fill();   // 砲身
+  ctx.fillStyle = '#334155'; for (let i = 0; i < 4; i++) ctx.fillRect(26 + i * 18, -30, 6, 60);
+  ctx.fillStyle = '#1e293b'; rr(96, -38, 18, 76, 6); ctx.fill();   // 砲口
+  // 砲口のエネルギー球（チャージ量で大きくなる）
+  const orb = 8 + 30 * k + (g.state === 'fire' ? 14 : 0) + Math.sin(now * 12) * 2;
+  const og = ctx.createRadialGradient(118, 0, 0, 118, 0, orb * 1.6);
+  og.addColorStop(0, 'rgba(255,255,255,.95)'); og.addColorStop(.4, 'rgba(125,211,252,.85)'); og.addColorStop(1, 'rgba(14,165,233,0)');
+  ctx.fillStyle = og; ctx.beginPath(); ctx.arc(118, 0, orb * 1.6, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  // 台座（リング状の機体）
+  const base = ctx.createRadialGradient(-12, -12, 6, 0, 0, 62); base.addColorStop(0, '#f8fafc'); base.addColorStop(1, '#334155');
+  ctx.fillStyle = base; ctx.beginPath(); ctx.arc(0, 0, 58, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = `rgba(56,189,248,${.5 + .5 * Math.sin(now * 6)})`; ctx.lineWidth = 6;
+  ctx.beginPath(); ctx.arc(0, 0, 44, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * k); ctx.stroke();   // チャージ量のリング
+  ctx.fillStyle = '#0ea5e9'; ctx.beginPath(); ctx.arc(0, 0, 20 + 6 * k, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#e0f2fe'; ctx.beginPath(); ctx.arc(-5, -5, 7, 0, Math.PI * 2); ctx.fill();
+  for (const sd of [-1, 1]) {   // 左右の翼
+    ctx.fillStyle = '#64748b'; ctx.beginPath(); ctx.moveTo(sd * 50, -14); ctx.lineTo(sd * 112, -38); ctx.lineTo(sd * 104, 10); ctx.lineTo(sd * 50, 18); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#38bdf8'; ctx.fillRect(sd > 0 ? 70 : -96, -18, 26, 5);
+  }
+  ctx.restore();
+}
+function drawGigaHUD(now){   // チャージの進み具合を画面中央に大きく表示
+  const g = game.giga; if (!g || g.state === 'idle' || g.state === 'leave') return;
+  const bw = 820, bx = W / 2 - bw / 2, by = 132;
+  ctx.fillStyle = 'rgba(8,12,24,.72)'; rr(bx - 20, by, bw + 40, 96, 14); ctx.fill();
+  ctx.strokeStyle = `rgba(56,189,248,${.5 + .4 * Math.sin(now * 5)})`; ctx.lineWidth = 3; rr(bx - 20, by, bw + 40, 96, 14); ctx.stroke();
+  ctx.textAlign = 'left'; ctx.font = 'bold 26px "Segoe UI","Meiryo",sans-serif'; ctx.fillStyle = '#7dd3fc';
+  const title = g.state === 'fire' ? '⚡ ギガレーザー発射！！' : g.state === 'fail' ? '⚡ チャージ失敗…' : '⚡ ギガレーザー チャージ中 — 全員で単語を打て！';
+  ctx.fillText(title, bx, by + 34);
+  const left = g.state === 'charge' ? Math.ceil(g.left) : g.state === 'appear' ? GIGA_TIME : 0;
+  ctx.textAlign = 'right'; ctx.fillStyle = left <= 10 && g.state === 'charge' ? '#f87171' : '#fff';
+  ctx.fillText(g.state === 'fire' || g.state === 'fail' ? '' : `残り ${left} 秒`, bx + bw, by + 34);
+  const k = g.need ? Math.min(1, g.count / g.need) : 0;
+  ctx.fillStyle = '#111827'; rr(bx, by + 48, bw, 30, 8); ctx.fill();
+  if (k > 0) { const gr = ctx.createLinearGradient(bx, 0, bx + bw, 0); gr.addColorStop(0, '#0284c7'); gr.addColorStop(1, '#a5f3fc'); ctx.fillStyle = gr; rr(bx, by + 48, bw * k, 30, 8); ctx.fill(); }
+  ctx.textAlign = 'center'; ctx.font = 'bold 20px "Segoe UI",sans-serif'; ctx.fillStyle = '#fff';
+  ctx.fillText(`${Math.min(g.count, g.need)} / ${g.need}`, W / 2, by + 70);
 }
 function drawFires(now){
   for (const f of game.fires) {
@@ -4492,7 +4664,8 @@ function bossSendState(){
                             t.dead ? 1 : 0, t.ghost ? 1 : 0, t.hits, t.dir]),
     s: game.shells.map(s => [s.id, r1(s.x), r1(s.y), s.bomb ? 1 : 0, s.owner]),
     f: game.fires.map(f => [f.id, r1(f.x), r1(f.y), KINDS.indexOf(f.kind), r1(Math.atan2(f.vy, f.vx))]),
-    dh: game.bosses.map(b => b.hp), hn: game.bosses.map(b => b.hitN), dd: game.bosses.map(b => b.dead ? 1 : 0), th: game.tents.map(t => t.h) });
+    dh: game.bosses.map(b => b.hp), hn: game.bosses.map(b => b.hitN), dd: game.bosses.map(b => b.dead ? 1 : 0), th: game.tents.map(t => t.h),
+    gg: [game.giga.count, game.giga.need, r1(game.giga.left)] });
 }
 function onBossNet(d, c){
   if (!d || !d.t) return;
@@ -4558,6 +4731,7 @@ function onBossNet(d, c){
           if (d.dd && d.dd[i] && !b.dead) { b.dead = true; b.deadT = 0; }
         });
         if (d.th) d.th.forEach((h, i) => { if (game.tents[i]) game.tents[i].h = h; });
+        if (d.gg && gigaActive()) { game.giga.count = d.gg[0]; game.giga.need = d.gg[1] || game.giga.need; if (game.giga.state === 'charge') game.giga.left = d.gg[2]; }
       }
       break;
     }
