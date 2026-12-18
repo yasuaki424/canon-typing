@@ -63,6 +63,9 @@ code,kbd{background:#0b1020;border:1px solid var(--line);border-radius:5px;paddi
 input.name{letter-spacing:normal;text-transform:none;width:220px}
 #bossRoomCode{font-size:clamp(30px,min(5vw,8vh),60px);font-weight:900;letter-spacing:.25em;color:var(--accent);min-height:1.2em}
 #bossPlayers{gap:8px;max-width:760px}
+.avatarPrev{width:46px;height:46px;border-radius:50%;background:#0b1020 center/cover no-repeat;border:2px solid var(--line);display:inline-flex;align-items:center;justify-content:center;color:var(--muted);font-weight:700}
+#camBox video{width:200px;height:150px;object-fit:cover;border-radius:10px;background:#000;transform:scaleX(-1)}
+.pchip img{width:22px;height:22px;border-radius:50%;object-fit:cover;border:2px solid;margin-left:-6px}
 .pchip{display:inline-flex;align-items:center;gap:6px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:3px 12px;font-weight:700;font-size:14px}
 .pchip i{width:12px;height:12px;border-radius:50%;display:inline-block}
 #bossStatus{min-height:1.4em;color:var(--muted)} #bossStatus.err{color:var(--bad)}
@@ -142,6 +145,19 @@ input.name{letter-spacing:normal;text-transform:none;width:220px}
       <h2 style="font-size:clamp(24px,min(4vw,7vh),42px)">🐉 ボスチャレンジ</h2>
       <p class="sub">1〜12人で協力して3体のボス（🦋 ジャイアントモス → 🐕 ケルベロス → 🐉 ドラゴン）に順番に挑もう！ バトルの途中からでも参加できます</p>
       <div class="row"><span class="label">なまえ</span><input class="code name" id="bossName" maxlength="10" placeholder="なまえ" autocomplete="off" spellcheck="false"></div>
+      <div class="row">
+        <span class="label">顔写真・画像</span>
+        <span class="avatarPrev" id="avatarPrev">？</span>
+        <button id="btnAvatarFile">🖼 画像を選ぶ</button>
+        <button id="btnAvatarCam">📷 カメラで撮る</button>
+        <button id="btnAvatarClear">消す</button>
+        <input type="file" id="avatarFile" accept="image/*" hidden>
+      </div>
+      <div class="row" id="camBox" style="display:none">
+        <video id="camVideo" autoplay playsinline muted></video>
+        <button class="primary" id="btnShoot">📸 撮影</button>
+        <button id="btnCamCancel">やめる</button>
+      </div>
       <div class="row">
         <span class="label">問題レベル（英検）</span>
         <button class="lv" data-lv="5">5級</button>
@@ -2893,14 +2909,20 @@ function drawTank(t, now){
     const r = t.hp / hpFull(t); ctx.fillStyle = r > .6 ? '#4ade80' : r > .3 ? '#facc15' : '#f87171';
     ctx.fillRect(t.x - w / 2, ly + 5, w * r, 5);
     if (t.dead) { ctx.fillStyle = '#e5e7eb'; ctx.font = '13px "Segoe UI","Meiryo",sans-serif'; ctx.fillText('復活中…', t.x, ly + 24); }
+    const av = avatarImg(t.avatar), AR = 17, ay = ly - 36;
+    if (av) {   // 名前の上に顔写真を丸く表示（枠は戦車の色）
+      ctx.save(); ctx.beginPath(); ctx.arc(t.x, ay, AR, 0, Math.PI * 2); ctx.clip();
+      ctx.globalAlpha = t.dead ? .45 : 1; ctx.drawImage(av, t.x - AR, ay - AR, AR * 2, AR * 2); ctx.restore();
+      ctx.strokeStyle = t.ghost ? '#9ca3af' : t.color; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(t.x, ay, AR, 0, Math.PI * 2); ctx.stroke();
+    }
     if (t.side === game.mySide) {
-      ctx.fillStyle = '#ffd166'; const ty = ly - 24 + Math.sin(now * 6) * 3;
+      ctx.fillStyle = '#ffd166'; const ty = (av ? ay - AR - 16 : ly - 24) + Math.sin(now * 6) * 3;
       ctx.beginPath(); ctx.moveTo(t.x - 8, ty); ctx.lineTo(t.x + 8, ty); ctx.lineTo(t.x, ty + 10); ctx.fill();
     }
   }
   if (game.mode !== 'demo' && t.side === game.mySide && (game.phase === 'ready' || game.goT > 0)) {
     ctx.fillStyle = '#ffd166'; ctx.textAlign = 'center'; ctx.font = 'bold 26px "Segoe UI",sans-serif';
-    const by = t.y - (t.name ? 76 : 90) + Math.sin(now * 6) * 4;
+    const by = t.y - (t.name ? (avatarImg(t.avatar) ? 116 : 76) : 90) + Math.sin(now * 6) * 4;
     ctx.fillText('YOU', t.x, by); ctx.beginPath(); ctx.moveTo(t.x - 10, by + 8); ctx.lineTo(t.x + 10, by + 8); ctx.lineTo(t.x, by + 20); ctx.fill();
   }
 }
@@ -3268,6 +3290,7 @@ function startBoss({ role, seed, roster, you, idx = 0, totals = null, lap = 0 })
 }
 function mkBossTank(pl, i, x){
   const lr = i % 2, hi = game.tankHi, t = mkTank(lr, pl.diff);
+  t.avatar = validAvatar(pl.avatar);
   t.hp *= BOSS_HP_MULT;
   Object.assign(t, { side: i, x, tx: x, sc: BOSS_SC, v: BOSS_V, name: pl.name, color: pl.color, angle: 30,
                      maxHp: t.hp, hits: 0, ghost: false, respawnT: 0, lim: game.final ? 'dyn' : lr ? [W - hi, W - 40] : [40, hi] });
@@ -4196,17 +4219,22 @@ function drawScoreBoard(){
   ctx.fillText('命中数（榴弾は2発分）', 12, 21);
   rows.forEach(({ t, i }, j) => {
     const y = 44 + j * 22;
-    ctx.fillStyle = t.ghost ? '#9ca3af' : t.color; ctx.beginPath(); ctx.arc(18, y - 5, 6, 0, Math.PI * 2); ctx.fill();
+    const av = avatarImg(t.avatar);
+    if (av) {   // 顔写真を丸く表示（枠は戦車の色）
+      ctx.save(); ctx.beginPath(); ctx.arc(18, y - 5, 9, 0, Math.PI * 2); ctx.clip(); ctx.drawImage(av, 9, y - 14, 18, 18); ctx.restore();
+      ctx.strokeStyle = t.ghost ? '#9ca3af' : t.color; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(18, y - 5, 9, 0, Math.PI * 2); ctx.stroke();
+    } else { ctx.fillStyle = t.ghost ? '#9ca3af' : t.color; ctx.beginPath(); ctx.arc(18, y - 5, 6, 0, Math.PI * 2); ctx.fill(); }
     ctx.font = (i === game.mySide ? 'bold ' : '') + '14px "Segoe UI","Meiryo",sans-serif';
     ctx.fillStyle = i === game.mySide ? '#ffd166' : '#e8eefc';
-    ctx.fillText(t.name + (t.ghost ? '（ランク外）' : ''), 32, y);
+    ctx.fillText(t.name + (t.ghost ? '（ランク外）' : ''), 34, y);
     ctx.textAlign = 'right'; ctx.font = 'bold 14px "Segoe UI",sans-serif'; ctx.fillText(t.hits, SW - 12, y); ctx.textAlign = 'left';
   });
   ctx.restore();
 }
 
 // ---------- 結果画面 ----------
-const pchip = r => `<span class="pchip"><i style="background:${r.ghost ? '#9ca3af' : r.color}"></i>${esc(r.name)}</span>`;
+const pchip = r => { const a = validAvatar(r.avatar), col = r.ghost ? '#9ca3af' : r.color;
+  return `<span class="pchip">${a ? `<img src="${a}" alt="" style="border-color:${col}">` : `<i style="background:${col}"></i>`}${esc(r.name)}</span>`; };
 const MEDAL = ['🥇', '🥈', '🥉'];
 function rankRows(rows, outRows = []){   // 同点は同順位
   let html = '<tr><th>順位</th><th>なまえ</th><th>命中数</th></tr>', prev = null, rk = 0;
@@ -4218,14 +4246,14 @@ function rankRows(rows, outRows = []){   // 同点は同順位
   return html;
 }
 function totalRows(){
-  return game.tanks.map((t, i) => ({ name: t.name, color: t.color, hits: game.totals[i], ghost: false, me: i === game.mySide }));
+  return game.tanks.map((t, i) => ({ name: t.name, color: t.color, avatar: t.avatar, hits: game.totals[i], ghost: false, me: i === game.mySide }));
 }
 function setBossButtons(list){   // 表示するボタンだけ出す
   for (const id of ['btnBossNext', 'btnBossEnd', 'btnBossLap2', 'btnBossFinal', 'btnBossAgain', 'btnBossTop']) $(id).style.display = list.includes(id) ? '' : 'none';
 }
 function showBossResult(){
   const d = game.boss, def = bossDef(), last = d.idx === BOSSES.length - 1, lead = game.role !== 'guest';
-  const rows = game.rank.map((r, i) => ({ name: r[0], color: r[1], hits: r[2], ghost: !!r[3], me: i === game.mySide }));
+  const rows = game.rank.map((r, i) => ({ name: r[0], color: r[1], hits: r[2], ghost: !!r[3], me: i === game.mySide, avatar: game.tanks[i] && game.tanks[i].avatar }));
   if (game.final) {   // Final War 勝利
     $('bossResTitle').textContent = '👑 Final War 勝利！ 全ボス制覇！';
     $('bossResSub').textContent = 'Final War で当てた数のランキング（榴弾は1発で2発分）。やられてグレーで復活した人はランク外です';
@@ -4277,6 +4305,71 @@ function showTotalResult(){   // 途中で終了したときの合計ランキ�
   show('ovBossRes');
 }
 
+// ---------- 顔写真・画像（アバター） ----------
+// 選んだ画像は真ん中を正方形に切り抜いて小さく縮め、JPEG の文字列にして部屋の参加者に送る（サーバーには保存しない）
+const AVATAR_PX = 80;
+const validAvatar = a => typeof a === 'string' && a.length < 40000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(a) ? a : '';
+const avatarCache = new Map();
+function avatarImg(url){
+  if (!url) return null;
+  let im = avatarCache.get(url);
+  if (!im) { im = new Image(); im.src = url; avatarCache.set(url, im); }
+  return im.complete && im.naturalWidth ? im : null;
+}
+let myAvatar = '';
+try { myAvatar = validAvatar(localStorage.getItem('canonTypingAvatar') || ''); } catch {}
+function squareAvatar(src, sw, sh, mirror){   // 画像やカメラ映像の真ん中を正方形に切り抜いて縮める
+  const S = AVATAR_PX, c = document.createElement('canvas'); c.width = c.height = S;
+  const k = c.getContext('2d'), m = Math.min(sw, sh);
+  if (mirror) { k.translate(S, 0); k.scale(-1, 1); }
+  k.drawImage(src, (sw - m) / 2, (sh - m) / 2, m, m, 0, 0, S, S);
+  return c.toDataURL('image/jpeg', .8);
+}
+function renderAvatarPrev(){
+  const e = $('avatarPrev');
+  e.style.backgroundImage = myAvatar ? `url(${myAvatar})` : ''; e.textContent = myAvatar ? '' : '？';
+}
+function setAvatar(url){
+  myAvatar = validAvatar(url);
+  try { myAvatar ? localStorage.setItem('canonTypingAvatar', myAvatar) : localStorage.removeItem('canonTypingAvatar'); } catch {}
+  renderAvatarPrev();
+  // 部屋に入っていれば、ほかの人にも伝える
+  if (net.boss && net.isHost && net.players) {
+    net.players[0].avatar = myAvatar; if (net.runRoster && net.runRoster[0]) net.runRoster[0].avatar = myAvatar;
+    if (!net.started) bossLobbyUpdate(); else bossAvatarChanged(0, myAvatar);
+  } else if (net.boss && net.conn) netSend({ t: 'bavatar', a: myAvatar });
+  if (bossSoloRoster && bossSoloRoster[0]) bossSoloRoster[0].avatar = myAvatar;
+}
+function bossAvatarChanged(i, a){   // ホスト：途中で画像が変わったら全員に伝える
+  if (game && game.mode === 'boss' && game.tanks[i]) game.tanks[i].avatar = a;
+  netSend({ t: 'bavset', i, a });
+}
+$('btnAvatarFile').onclick = () => $('avatarFile').click();
+$('avatarFile').onchange = e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  const url = URL.createObjectURL(f), img = new Image();
+  img.onload = () => { setAvatar(squareAvatar(img, img.naturalWidth, img.naturalHeight, false)); URL.revokeObjectURL(url); };
+  img.onerror = () => { bossStatus('画像を読み込めませんでした', true); URL.revokeObjectURL(url); };
+  img.src = url;
+};
+let camStream = null;
+function stopCam(){ if (camStream) camStream.getTracks().forEach(t => t.stop()); camStream = null; $('camBox').style.display = 'none'; }
+$('btnAvatarCam').onclick = async () => {
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640, height: 480 }, audio: false });
+    $('camVideo').srcObject = camStream; $('camBox').style.display = '';
+  } catch { bossStatus('カメラを使えませんでした（ブラウザのカメラの許可を確認してください）', true); }
+};
+$('btnShoot').onclick = () => {
+  const v = $('camVideo');
+  if (v.videoWidth) setAvatar(squareAvatar(v, v.videoWidth, v.videoHeight, true));   // 画面と同じ左右反転で保存
+  stopCam();
+};
+$('btnCamCancel').onclick = stopCam;
+$('btnAvatarClear').onclick = () => setAvatar('');
+renderAvatarPrev();
+
 // ---------- ロビー ----------
 let bossSoloRoster = null;
 function bossStatus(t, err = false){ const e = $('bossStatus'); e.textContent = t; e.className = err ? 'err' : ''; }
@@ -4292,7 +4385,7 @@ function openBossLobby(){
   renderBossPlayers([]); bossStatus(''); show('ovBoss');
 }
 function bossLobbyUpdate(){
-  const list = net.players.map(p => ({ name: p.name, color: p.color }));
+  const list = net.players.map(p => ({ name: p.name, color: p.color, avatar: p.avatar || '' }));
   renderBossPlayers(list);
   netSend({ t: 'blobby', players: list });
   $('bossStatus').textContent = `参加者 ${list.length} / ${BOSS_MAX} 人　— そろったら「スタート！」`;
@@ -4304,7 +4397,7 @@ async function bossHost(){
   netClose();
   const pal = PALETTE.slice().sort(() => Math.random() - .5);
   Object.assign(net, { boss: true, isHost: true, conns: [], started: false, palette: pal,
-                       players: [{ name, color: pal[0], diff: difficulty, conn: null }] });
+                       players: [{ name, color: pal[0], diff: difficulty, avatar: myAvatar, conn: null }] });
   const code = genCode(), peer = new Peer(BOSS_PREFIX + code); net.peer = peer;
   peer.on('open', () => {
     $('bossRoomCode').textContent = code; $('bossEntry').style.display = 'none'; $('btnBossStart').style.display = '';
@@ -4327,7 +4420,7 @@ async function bossJoin(){
     c.on('data', d => onBossNet(d, c));
     c.on('close', () => { if (net.conn === c && !net.closing) bossHostLost(); });
     c.on('open', () => {
-      c.send({ t: 'bhello', name, diff: difficulty });
+      c.send({ t: 'bhello', name, diff: difficulty, a: myAvatar });
       $('bossEntry').style.display = 'none'; bossStatus('参加しました！ホストのスタートを待っています…');
     });
   });
@@ -4337,7 +4430,7 @@ function bossHostStart(idx = 0, lap = 0){   // 1周目の1体目は新しい挑�
   let roster, totals;
   if (idx === 0 && lap === 0) {
     net.players = net.players.filter(p => !p.left); net.started = true;
-    roster = net.players.map(p => ({ name: p.name, color: p.color, diff: p.diff }));
+    roster = net.players.map(p => ({ name: p.name, color: p.color, diff: p.diff, avatar: p.avatar || '' }));
     net.players.forEach((p, i) => { if (p.conn) p.conn.pidx = i; });
     net.runRoster = roster; totals = null;
   } else { roster = net.runRoster; totals = game.totals; }
@@ -4347,7 +4440,7 @@ function bossHostStart(idx = 0, lap = 0){   // 1周目の1体目は新しい挑�
 }
 // 途中参加：同じメンバー表の最後に加え、今の戦場の状態（地形・ボス・触手）を送って参加させる
 function bossMidJoin(pl, c){
-  const i = net.players.length - 1, rec = { name: pl.name, color: pl.color, diff: pl.diff };
+  const i = net.players.length - 1, rec = { name: pl.name, color: pl.color, diff: pl.diff, avatar: pl.avatar || '' };
   c.pidx = i;
   if (net.runRoster) net.runRoster.push(rec);
   if (!game || game.mode !== 'boss') return;
@@ -4408,10 +4501,17 @@ function onBossNet(d, c){
       const reject = m => { c.send({ t: 'bfull', m }); setTimeout(() => c.close(), 300); };
       if (net.players.length >= BOSS_MAX) return reject(`満員です（最大${BOSS_MAX}人）`);
       const color = net.palette.find(x => !net.players.some(p => p.color === x));
-      const pl = { name: String(d.name || 'プレイヤー').slice(0, 10), color, diff: DIFFS[d.diff] ? d.diff : 'normal', conn: c };
+      const pl = { name: String(d.name || 'プレイヤー').slice(0, 10), color, diff: DIFFS[d.diff] ? d.diff : 'normal', avatar: validAvatar(d.a), conn: c };
       net.players.push(pl); net.conns.push(c); sfx.cmd();
       if (!net.started) { bossLobbyUpdate(); return; }
       bossMidJoin(pl, c);   // バトル中の途中参加
+      return;
+    }
+    if (d.t === 'bavatar') {   // 参加者が顔写真・画像を変えた
+      const p = net.players.find(p => p.conn === c); if (!p) return;
+      const i = net.players.indexOf(p), a = validAvatar(d.a);
+      p.avatar = a; if (net.runRoster && net.runRoster[i]) net.runRoster[i].avatar = a;
+      if (!net.started) bossLobbyUpdate(); else bossAvatarChanged(i, a);
       return;
     }
     if (d.t === 'bdiff') {   // 参加者が難易度を変えた（次の戦いから反映）
@@ -4462,6 +4562,7 @@ function onBossNet(d, c){
       break;
     }
     case 'bex': applyBossFx(d); break;
+    case 'bavset': if (game.tanks[d.i]) game.tanks[d.i].avatar = validAvatar(d.a); break;
     case 'bjoin': {   // ほかの人が途中参加した
       const i = game.tanks.length;
       game.tanks.push(mkBossTank(d.pl, i, d.x)); game.totals.push(0);
@@ -4487,16 +4588,16 @@ sfx.wave = () => { tone(1200, .35, 'triangle', .05, 0, 300); };
 sfx.bite = () => { noise(.15, .35, 2200); tone(300, .15, 'square', .08, 0, 120); };
 
 $('btnBoss').onclick = () => { audioInit(); openBossLobby(); };
-$('btnBossBack').onclick = () => { if (net.boss) netSend({ t: 'bye' }); goTitle(); };
-$('btnBossSolo').onclick = () => {
+$('btnBossBack').onclick = () => { stopCam(); if (net.boss) netSend({ t: 'bye' }); goTitle(); };
+$('btnBossSolo').onclick = () => { stopCam();
   netClose();
-  bossSoloRoster = [{ name: bossName(), color: PALETTE[Math.floor(Math.random() * PALETTE.length)], diff: difficulty }];
+  bossSoloRoster = [{ name: bossName(), color: PALETTE[Math.floor(Math.random() * PALETTE.length)], diff: difficulty, avatar: myAvatar }];
   startBoss({ role: 'solo', roster: bossSoloRoster, you: 0 });
 };
 $('btnBossHost').onclick = () => bossHost();
 $('btnBossJoin').onclick = () => bossJoin();
 $('bossCode').addEventListener('keydown', e => { if (e.key === 'Enter') bossJoin(); });
-$('btnBossStart').onclick = () => { if (net.isHost && net.players.length >= 1) bossHostStart(0); };
+$('btnBossStart').onclick = () => { stopCam(); if (net.isHost && net.players.length >= 1) bossHostStart(0); };
 $('btnBossNext').onclick = () => {   // 同じメンバーで次のボスへ（倒した後にだけ押せる）
   if (!game || game.phase !== 'over' || game.bossIdx >= BOSSES.length - 1) return;
   const idx = game.bossIdx + 1;
